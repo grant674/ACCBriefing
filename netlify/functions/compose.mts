@@ -1,7 +1,7 @@
 // /api/compose — the Compose panel (site URL + #send). Every action needs the passcode in
 // BRIEFING_ADMIN_CODE (Netlify environment variable), sent as the "x-admin-code" header.
 //   GET                      → saved note, today's send status, team, distribution count
-//   POST {action:"save", note}           → save a note for the next noon email
+//   POST {action:"save", note}           → save a note for the next 8:30 AM email
 //   POST {action:"clear"}                → remove the saved note
 //   POST {action:"send", note, audience} → email the latest briefing now; audience "team" | "full"
 //   POST {action:"distro-add", emails}   → add pasted addresses to the distribution list
@@ -88,7 +88,7 @@ export default async (req: Request) => {
     if (!briefing) return Response.json({ ok: false, error: "No briefing to send yet." }, { status: 404 });
     if (audience === "full" && briefing.errors?.analysis)
       return Response.json({ ok: false, error: "This briefing's summaries failed. Regenerate it before sending to everyone." }, { status: 409 });
-    // A manual send to everyone claims today *before* sending, so the noon job (which only sends if
+    // A manual send to everyone claims today *before* sending, so the 8:30 AM job (which only sends if
     // it can claim the day first) can't send a duplicate, even if both happen at the same moment.
     const todayKey = `sent/${today}`;
     let previous: any = null;
@@ -97,7 +97,7 @@ export default async (req: Request) => {
       const first = await store.setJSON(todayKey, claim, { onlyIfNew: true });
       if (!first.modified) {
         previous = await store.get(todayKey, { type: "json" });
-        // A send already in flight (noon or another person): don't double up.
+        // A send already in flight (the 8:30 AM send or another person): don't double up.
         if (previous?.state === "sending" && Date.now() - (previous.at || 0) < 10 * 60_000)
           return Response.json({ ok: false, error: "Today's email is being sent right now. Refresh in a minute." }, { status: 409 });
         // Already sent (or failed) earlier today: a deliberate resend; the panel warned before this.
@@ -117,7 +117,7 @@ export default async (req: Request) => {
       }
       return Response.json({ ok: true, audience, ...result });
     } catch (e: any) {
-      // Nothing went out: release today's claim so the noon send still happens (or restore the earlier record).
+      // Nothing went out: release today's claim so the 8:30 AM send still happens (or restore the earlier record).
       if (audience === "full") {
         if (previous) await store.setJSON(todayKey, previous); else await store.delete(todayKey);
       }

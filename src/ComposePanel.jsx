@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 // Opened by visiting the site with #send. Passcode-protected: write a note that appears above the
-// briefing in the email, save it for the next noon send, or send the email now.
+// briefing in the email, save it for the next 8:30 AM send, or send the email now.
 const KEY = "acc-compose-code";
 const read = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
 const write = (v) => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* storage unavailable */ } };
@@ -63,7 +63,7 @@ export default function ComposePanel({ onClose }) {
   async function act(kind) {
     const recipients = kind === "full" ? info.team.length + info.distroCount : info.team.length;
     const already = info.sentToday && info.sentToday.state !== "failed" ? " Today's email has ALREADY gone out, so this sends it again." : "";
-    if (kind === "full" && !window.confirm(`Send the latest briefing${note.trim() ? " with your note" : ""} to everyone (${recipients} recipients) now?${already}${already ? "" : " The noon send will be skipped today."}`)) return;
+    if (kind === "full" && !window.confirm(`Send the latest briefing${note.trim() ? " with your note" : ""} to everyone (${recipients} recipients) now?${already}${already ? "" : " The 8:30 AM send will be skipped today."}`)) return;
     setBusy(kind); setMsg(null);
     const j = kind === "save" ? await call("POST", { action: "save", note })
       : kind === "clear" ? await call("POST", { action: "clear" })
@@ -71,10 +71,10 @@ export default function ComposePanel({ onClose }) {
     setBusy("");
     if (!j.ok) { setMsg({ err: j.error }); return; }
     if (kind === "clear") setNote("");
-    setMsg({ ok: kind === "save" ? "Saved. It will appear above the next noon email (Monday–Friday), then clear itself."
+    setMsg({ ok: kind === "save" ? "Saved. It will appear above the next 8:30 AM email (Monday–Friday), then clear itself."
       : kind === "clear" ? "Saved note removed."
       : kind === "team" ? `Preview sent to ${j.to.join(", ")}.`
-      : `Sent: team copy to ${j.to.length}${j.distro ? `, plus ${j.distro} individual copies to the distribution list` : ""}.${j.failures ? ` Some batches failed: ${j.failures.join("; ")}` : ""} The noon send won't resend this briefing.` });
+      : `Sent: team copy to ${j.to.length}${j.distro ? `, plus ${j.distro} individual copies to the distribution list` : ""}.${j.failures ? ` Some batches failed: ${j.failures.join("; ")}` : ""} The 8:30 AM send won't resend this briefing.` });
     load();
   }
 
@@ -101,14 +101,14 @@ export default function ComposePanel({ onClose }) {
         Latest briefing: {info.latest ? `${info.latest.subject}` : "none yet"}
         {info.latest?.analysisFailed && " ⚠ summaries failed, so regenerate it before sending to everyone"}
         <br />From {info.from} · Team (To:): {info.team.join(", ")} · Distribution list: {info.distroCount ? `${info.distroCount} (each gets their own copy)` : "empty"}
-        <br />{info.sentToday?.state === "failed" ? `Today's noon send failed (${info.sentToday.error}). Use "Send to everyone now" to retry.` : info.sentToday?.state === "sending" ? "Today's email is being sent right now." : info.sentToday ? `Today's email already went out at ${fmt(info.sentToday.at)}${info.sentToday.manual ? " (sent manually)" : ""}; noon won't send again.` : (isWeekendAZ() ? "No automatic email today. The noon send runs Monday–Friday; use \"Send to everyone now\" if needed." : "Today's email hasn't gone out yet (scheduled for 12:00 PM).")}
+        <br />{info.sentToday?.state === "failed" ? `Today's 8:30 AM send failed (${info.sentToday.error}). Use "Send to everyone now" to retry.` : info.sentToday?.state === "sending" ? "Today's email is being sent right now." : info.sentToday ? `Today's email already went out at ${fmt(info.sentToday.at)}${info.sentToday.manual ? " (sent manually)" : ""}; the 8:30 AM send won't send it again.` : (isWeekendAZ() ? "No automatic email today. The 8:30 AM send runs Monday–Friday; use \"Send to everyone now\" if needed." : "Today's email hasn't gone out yet (scheduled for 8:30 AM).")}
       </p>
       <label htmlFor="note">Note (appears in a box above the briefing; leave blank for none)</label>
       <textarea id="note" rows={5} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)}
         placeholder="e.g. Heads up: the APS rate case hearing moves to Thursday. Call me with questions. — Grant" />
-      {info.note?.text && <p className="meta">A note is saved for the next noon email (saved {fmt(info.note.savedAt)}).</p>}
+      {info.note?.text && <p className="meta">A note is saved for the next 8:30 AM email (saved {fmt(info.note.savedAt)}).</p>}
       <div className="row wrap">
-        <button onClick={() => act("save")} disabled={!!busy || !note.trim()}>{busy === "save" ? "Saving…" : "Save for noon email"}</button>
+        <button onClick={() => act("save")} disabled={!!busy || !note.trim()}>{busy === "save" ? "Saving…" : "Save for 8:30 AM email"}</button>
         {info.note?.text && <button onClick={() => act("clear")} disabled={!!busy}>Remove saved note</button>}
         <span className="spacer" />
         <button onClick={() => act("team")} disabled={!!busy || !info.latest}>{busy === "team" ? "Sending…" : "Send preview to team"}</button>
@@ -119,7 +119,7 @@ export default function ComposePanel({ onClose }) {
 
       <details className="distro">
         <summary>Distribution list ({info.distroCount})</summary>
-        <p className="meta">Everyone here gets their own copy of the noon email (and of "Send to everyone now"). Replies go to the team. The team is always included, so it doesn't need to be listed.</p>
+        <p className="meta">Everyone here gets their own copy of the 8:30 AM email (and of "Send to everyone now"). Replies go to the team. The team is always included, so it doesn't need to be listed.</p>
         <label htmlFor="add">Add addresses (paste one or many, separated by commas or new lines)</label>
         <textarea id="add" rows={3} value={adding} onChange={(e) => setAdding(e.target.value)} placeholder={"jane@client.com, bob@utility.com\nName <someone@example.org>"} />
         <div className="row">

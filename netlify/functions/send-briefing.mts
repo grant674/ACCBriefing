@@ -1,6 +1,6 @@
-// Scheduled: emails the briefing at 12:00 PM (noon) Arizona, Monday–Friday only (19:00 UTC; Arizona has
-// no DST, and 19:00 UTC falls on the same calendar day as noon in Arizona, so 1-5 means Mon–Fri there).
-// It builds at 6:00 AM, which leaves the morning to add a note in the Compose panel. Scheduled functions can't be called by URL, so nobody can
+// Scheduled: emails the briefing at 8:30 AM Arizona, Monday–Friday only (15:30 UTC; Arizona has no DST,
+// and 15:30 UTC falls on the same calendar day as 8:30 AM in Arizona, so 1-5 means Mon–Fri there).
+// It builds at 6:00 AM, which leaves time to add a note in the Compose panel. Scheduled functions can't be called by URL, so nobody can
 // trigger a send to the distribution list from outside.
 import type { Config } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
@@ -12,8 +12,8 @@ export default async () => {
   const today = azDate(Date.now());
   const sentKey = `sent/${today}`;
   // Claim the day atomically: if a manual "Send to everyone now" (or an earlier run) already
-  // claimed it, this write is refused and nothing is sent, so no duplicate at noon.
-  const claim = await store.setJSON(sentKey, { state: "sending", by: "noon", at: Date.now() }, { onlyIfNew: true });
+  // claimed it, this write is refused and nothing is sent, so no duplicate at 8:30.
+  const claim = await store.setJSON(sentKey, { state: "sending", by: "scheduled", at: Date.now() }, { onlyIfNew: true });
   if (!claim.modified) { console.log(`Already sent (or sending) for ${today}; skipping`); return; }
 
   const briefing: any = await store.get("latest", { type: "json" });
@@ -47,9 +47,9 @@ export default async () => {
   } catch (e: any) {
     console.error("Briefing email failed:", e);
     const error = String(e?.message || e);
-    await store.setJSON(sentKey, { state: "failed", by: "noon", at: Date.now(), error });
+    await store.setJSON(sentKey, { state: "failed", by: "scheduled", at: Date.now(), error });
     await store.setJSON("lastSendError", { date: today, at: Date.now(), error });
   }
 };
 
-export const config: Config = { schedule: "0 19 * * 1-5" };
+export const config: Config = { schedule: "30 15 * * 1-5" };
