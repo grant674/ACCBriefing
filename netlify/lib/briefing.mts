@@ -27,6 +27,12 @@ export const SOURCES = {
 
 // ── Time helpers (Arizona) ─────────────────────────────────
 export const azDate = (ms: number) => new Date(ms + AZ_OFFSET_MS).toISOString().slice(0, 10);
+// Holiday pause: set BRIEFING_PAUSE_UNTIL (Netlify env var) to the first day back, YYYY-MM-DD.
+// Before that day (Arizona time) the morning build and the scheduled email both skip; manual sends still work.
+export function pausedUntil(now = Date.now()): string | null {
+  const v = String((globalThis as any).Netlify?.env?.get("BRIEFING_PAUSE_UNTIL") ?? process.env.BRIEFING_PAUSE_UNTIL ?? "").trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(v) && azDate(now) < v ? v : null;
+}
 const azStartOfDay = (ms: number) => Date.parse(`${azDate(ms)}T00:00:00-07:00`);
 const fmt = (ms: number, o: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("en-US", { timeZone: "America/Phoenix", ...o }).format(new Date(ms));

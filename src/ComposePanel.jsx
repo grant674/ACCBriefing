@@ -6,6 +6,7 @@ const KEY = "acc-compose-code";
 const read = () => { try { return localStorage.getItem(KEY) || ""; } catch { return ""; } };
 const write = (v) => { try { v ? localStorage.setItem(KEY, v) : localStorage.removeItem(KEY); } catch { /* storage unavailable */ } };
 const isWeekendAZ = () => ["Sat", "Sun"].includes(new Intl.DateTimeFormat("en-US", { timeZone: "America/Phoenix", weekday: "short" }).format(new Date()));
+const fmtDay = (ymd) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }).format(new Date(`${ymd}T12:00:00Z`));
 const fmt = (ms) => new Intl.DateTimeFormat("en-US", { timeZone: "America/Phoenix", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 
 export default function ComposePanel({ onClose }) {
@@ -101,7 +102,7 @@ export default function ComposePanel({ onClose }) {
         Latest briefing: {info.latest ? `${info.latest.subject}` : "none yet"}
         {info.latest?.analysisFailed && " ⚠ summaries failed, so regenerate it before sending to everyone"}
         <br />From {info.from} · Team (To:): {info.team.join(", ")} · Distribution list: {info.distroCount ? `${info.distroCount} (each gets their own copy)` : "empty"}
-        <br />{info.sentToday?.state === "failed" ? `Today's 8:30 AM send failed (${info.sentToday.error}). Use "Send to everyone now" to retry.` : info.sentToday?.state === "sending" ? "Today's email is being sent right now." : info.sentToday ? `Today's email already went out at ${fmt(info.sentToday.at)}${info.sentToday.manual ? " (sent manually)" : ""}; the 8:30 AM send won't send it again.` : (isWeekendAZ() ? "No automatic email today. The 8:30 AM send runs Monday–Friday; use \"Send to everyone now\" if needed." : "Today's email hasn't gone out yet (scheduled for 8:30 AM).")}
+        <br />{info.pausedUntil ? `Automatic emails are paused for the holidays and resume ${fmtDay(info.pausedUntil)}. "Send to everyone now" still works.` : info.sentToday?.state === "failed" ? `Today's 8:30 AM send failed (${info.sentToday.error}). Use "Send to everyone now" to retry.` : info.sentToday?.state === "sending" ? "Today's email is being sent right now." : info.sentToday ? `Today's email already went out at ${fmt(info.sentToday.at)}${info.sentToday.manual ? " (sent manually)" : ""}; the 8:30 AM send won't send it again.` : (isWeekendAZ() ? "No automatic email today. The 8:30 AM send runs Monday–Friday; use \"Send to everyone now\" if needed." : "Today's email hasn't gone out yet (scheduled for 8:30 AM).")}
       </p>
       <label htmlFor="note">Note (appears in a box above the briefing; leave blank for none)</label>
       <textarea id="note" rows={5} maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)}

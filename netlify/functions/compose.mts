@@ -9,7 +9,7 @@
 import type { Config } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
 import { timingSafeEqual } from "node:crypto";
-import { azDate } from "../lib/briefing.mts";
+import { azDate, pausedUntil } from "../lib/briefing.mts";
 import { sendBriefingEmail, emailSettings, loadDistro, parseEmails } from "../lib/email.mts";
 
 const env = (k: string) => (globalThis as any).Netlify?.env?.get(k) ?? process.env[k];
@@ -42,7 +42,7 @@ export default async (req: Request) => {
       loadDistro(store),
     ]);
     return Response.json({
-      ok: true, note, sentToday: sent, from: s.from, team: s.team, hasKey: !!s.apiKey,
+      ok: true, note, sentToday: sent, pausedUntil: pausedUntil(), from: s.from, team: s.team, hasKey: !!s.apiKey,
       distro: ((saved as any)?.emails || []), distroCount: distro.length, envDistro: s.distro,
       latest: latest ? { date: (latest as any).date, subject: (latest as any).subject, analysisFailed: !!(latest as any).errors?.analysis } : null,
     }, { headers: { "Cache-Control": "no-store" } });

@@ -60,3 +60,7 @@ Open the site with `#send` (e.g. https://accbriefing.netlify.app/#send) and ente
 | Variable | Value |
 |---|---|
 | `BRIEFING_ADMIN_CODE` | passcode for the Compose panel (secret) |
+
+## Holiday pause
+
+Set the Netlify environment variable `BRIEFING_PAUSE_UNTIL` to the first day back (YYYY-MM-DD) and redeploy. Before that date (Arizona time) the 6:00 AM build and the 8:30 AM email both skip; "Send to everyone now" still works, and the Compose panel shows the pause. Clear or leave the variable afterward (a past date does nothing).

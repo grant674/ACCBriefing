@@ -4,10 +4,12 @@
 // trigger a send to the distribution list from outside.
 import type { Config } from "@netlify/functions";
 import { getStore } from "@netlify/blobs";
-import { azDate } from "../lib/briefing.mts";
+import { azDate, pausedUntil } from "../lib/briefing.mts";
 import { sendBriefingEmail, loadDistro } from "../lib/email.mts";
 
 export default async () => {
+  const paused = pausedUntil();
+  if (paused) { console.log(`Briefings paused until ${paused}; no email today`); return; }
   const store = getStore({ name: "acc-briefing", consistency: "strong" });
   const today = azDate(Date.now());
   const sentKey = `sent/${today}`;
