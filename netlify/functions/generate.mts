@@ -19,6 +19,13 @@ export default async (req: Request) => {
   await store.setJSON("status", { state: "running", startedAt: now, trigger });
   try {
     const briefing = await generateBriefing(now);
+    // A rebuild whose summaries failed must not replace a good briefing from the same day.
+    const current: any = await store.get("latest", { type: "json" });
+    if (briefing.errors.analysis && current?.date === briefing.date && !current.errors?.analysis) {
+      await store.setJSON("status", { state: "error", startedAt: now, finishedAt: Date.now(), trigger,
+        error: "summaries could not be generated, so the earlier briefing from today was kept. Try again in a few minutes." });
+      return;
+    }
     await store.setJSON(`day/${briefing.date}`, briefing);
     await store.setJSON("latest", briefing);
     await store.setJSON("status", { state: "done", startedAt: now, finishedAt: Date.now(), trigger });
