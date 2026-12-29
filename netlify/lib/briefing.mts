@@ -226,29 +226,59 @@ function parseJSONFrom(text: string): any {
 const normUrl = (u: string) => u.trim().replace(/^https?:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
 
 // ── Local news via web search (links verified against actual search results) ──
-// A search that saw results but proposed no articles is usually a misfire, so it gets one more try.
+// Outlets searched by name every day, one search each, so a failure at one can't affect the others.
+// azcentral.com blocks the search tool, so Republic stories are looked up by name on sites that republish them.
+type Outlet = { name: string; domain?: string; path?: string };
+export const OUTLETS: Outlet[] = [
+  { name: "ABC15", domain: "abc15.com" },
+  { name: "Arizona's Family", domain: "azfamily.com" },
+  { name: "Arizona Republic" },
+  { name: "KJZZ", domain: "kjzz.org" },
+  { name: "FOX 10 Phoenix", domain: "fox10phoenix.com" },
+  { name: "Phoenix New Times", domain: "phoenixnewtimes.com" },
+  { name: "Phoenix Business Journal", domain: "bizjournals.com", path: "/phoenix/" },
+];
 export async function searchNews(client: Anthropic, now: number) {
-  const first = await searchNewsOnce(client, now);
-  if (first.debug.proposed > 0 || !first.debug.resultsSeen) return first;
-  console.warn("news search proposed no articles; retrying once");
-  try {
-    const second = await searchNewsOnce(client, now);
-    second.debug.retried = true;
-    return second;
-  } catch (e) {
-    console.warn("news search retry failed:", (e as Error)?.message || e);
-    return first;
+  const runs: any[] = [undefined, ...OUTLETS].map((outlet) => ({ outlet }));
+  await mapLimit(runs, 4, async (run: any) => {
+    try { run.result = await searchNewsOnce(client, now, run.outlet); }
+    catch (e) { run.error = e; console.warn(`news search failed (${run.outlet?.name || "general"}):`, (e as Error)?.message || e); }
+  });
+  if (runs.every((x) => x.error)) throw runs[0].error;
+  // Results but no articles anywhere is usually a misfire, so the general search gets one more try.
+  if (runs.every((x) => !x.result?.debug.proposed) && runs.some((x) => x.result?.debug.resultsSeen)) {
+    try { runs.push({ result: await searchNewsOnce(client, now), retry: true }); }
+    catch (e) { console.warn("news search retry failed:", (e as Error)?.message || e); }
   }
+  // Outlet searches first, so their copy wins when the general search found the same page.
+  const items: any[] = [];
+  for (const run of [...runs.filter((x) => x.outlet), ...runs.filter((x) => !x.outlet)])
+    for (const it of run.result?.items || [])
+      if (!items.some((o) => normUrl(o.url) === normUrl(it.url))) items.push(it);
+  const sum = (k: string) => runs.reduce((n, x) => n + (x.result?.debug[k] || 0), 0);
+  const debug: any = {
+    searches: sum("searches"), resultsSeen: sum("resultsSeen"), proposed: sum("proposed"),
+    dropped: runs.flatMap((x) => x.result?.debug.dropped || []),
+    outlets: runs.map((x) => ({ name: x.outlet?.name || (x.retry ? "general (retry)" : "general"), found: x.result?.items.length ?? 0,
+      resultsSeen: x.result?.debug.resultsSeen ?? 0, searchErrors: x.result?.debug.searchErrors, parseError: x.result?.debug.parseError,
+      error: x.error ? String(x.error?.message || x.error).slice(0, 200) : undefined })),
+  };
+  return { items, debug };
 }
-async function searchNewsOnce(client: Anthropic, now: number) {
+async function searchNewsOnce(client: Anthropic, now: number, outlet?: Outlet) {
+  const where = !outlet
+    ? "Favor Arizona outlets such as AZPM, Arizona Capitol Times, Arizona Mirror, Axios Phoenix, Cronkite News, and KAWC. Run several searches."
+    : outlet.domain
+      ? `Search only ${outlet.name} (${outlet.domain}). Run two searches: the Arizona Corporation Commission by name, then utility rates and energy projects.`
+      : `Look only for ${outlet.name} reporting. Its own site can't be searched, so search for "${outlet.name}" with the Corporation Commission and include only articles, on any site, that carry an ${outlet.name} byline or credit.`;
   const cutoffDay = azDate(windowStart(now));
   const msg = await createMessage(client, {
     max_tokens: 4000,
-    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 6,
+    tools: [{ type: "web_search_20250305", name: "web_search", max_uses: outlet ? 2 : 6, ...(outlet?.domain ? { allowed_domains: [outlet.domain] } : {}),
       user_location: { type: "approximate", city: "Phoenix", region: "Arizona", country: "US", timezone: "America/Phoenix" } }],
     messages: [{
       role: "user",
-      content: `Today is ${fmtLongDay(now)} (Arizona time). Search the web for news articles published on or after ${cutoffDay} about the Arizona Corporation Commission (ACC): its commissioners and votes, utility rate cases and filings (APS, TEP, UNS, Southwest Gas, water utilities, co-ops), power plant and line siting, securities enforcement, or the corporations division. Favor Arizona outlets such as AZPM, KJZZ, Arizona Republic, Arizona Capitol Times, Arizona Mirror, Axios Phoenix, Cronkite News, and KAWC. Run several searches.
+      content: `Today is ${fmtLongDay(now)} (Arizona time). Search the web for news articles published on or after ${cutoffDay} about the Arizona Corporation Commission (ACC): its commissioners and votes, utility rate cases and filings (APS, TEP, UNS, Southwest Gas, water utilities, co-ops), power plant and line siting, securities enforcement, or the corporations division. ${where}
 
 Return ONLY a JSON array (no prose) of up to 8 articles, each:
 {"title": "...", "publication": "...", "date": "YYYY-MM-DD", "url": "...", "summary": "2-3 plain-language sentences: what happened, who is involved, and why it matters to people who follow the ACC"}
@@ -274,12 +304,13 @@ Rules: search for several different ACC topics, not just the biggest story. If o
   for (const it of items) {
     const hit = it?.url ? seen.get(normUrl(it.url)) : null;
     const reason = !hit ? "url not in search results"
+      : outlet?.path && !hit.url.includes(outlet.path) ? "another edition"
       : !/^\d{4}-\d{2}-\d{2}$/.test(it.date || "") ? "no date"
       : it.date < cutoffDay ? `older than ${cutoffDay}`
       : !clean(it.summary) ? "no summary"
       : out.some((o) => normUrl(o.url) === normUrl(hit.url)) ? "duplicate" : null;
     if (reason) { debug.dropped.push({ title: clean(it?.title).slice(0, 120), url: it?.url, date: it?.date, reason }); continue; }
-    out.push({ title: clean(it.title) || clean(hit.title), publication: clean(it.publication), date: it.date, url: hit.url, summary: clean(it.summary) });
+    out.push({ title: clean(it.title) || clean(hit.title), publication: outlet?.domain ? outlet.name : clean(it.publication), date: it.date, url: hit.url, summary: clean(it.summary) });
   }
   return { items: out, debug };
 }
@@ -331,7 +362,7 @@ Articles: ${JSON.stringify(news.map((n, id) => ({ id, publication: n.publication
 ACC press releases shown separately: ${JSON.stringify(releases.map((x) => ({ title: x.title, text: String(x.excerpt || "").slice(0, 800) })))}
 
 Same story: the same case, decision or dispute, even with a different angle, headline or outlet, and including the request, response and reaction in one ongoing dispute. Different story: a separate case, company or decision. Two unrelated developments involving the same utility are different stories.
-For each story pick the best article: original reporting over aggregators, rewrites and stock-news feeds; then Arizona outlets; then the most recent and complete. Put every article id in exactly one story.`,
+For each story pick the best article: original reporting over aggregators, rewrites and stock-news feeds; then ${OUTLETS.map((o) => o.name).join(", ")}; then other Arizona outlets; then the most recent and complete. Put every article id in exactly one story.`,
       }],
     });
     const call = (msg.content as any[]).find((b) => b.type === "tool_use" && b.name === GROUP_TOOL.name);

@@ -9,7 +9,9 @@ you can copy into Gmail with formatting and links intact.
   plus each docket's newly filed documents (type, filer, party, date) with direct links.
 - **Events & hearings, today + 7 days** — the ACC calendar feed (`GetDates`), with rooms, dockets and dial-in lines.
 - **ACC press releases, last 48 hours (Mondays: since Friday)** — azcc.gov/news/home, full release text summarized.
-- **Local press, last 48 hours (Mondays: since Friday)** — Claude web search; any article whose link didn't come from the actual
+- **Local press, last 48 hours (Mondays: since Friday)** — a general Claude web search plus a separate search of each outlet in `OUTLETS`
+  (`netlify/lib/briefing.mts`): ABC15, Arizona's Family, Arizona Republic, KJZZ, FOX 10, Phoenix New Times, Phoenix Business Journal.
+  azcentral.com blocks the search tool, so Republic stories are only found where other sites republish them. Any article whose link didn't come from the actual
   search results is dropped. Articles are then grouped by story and only the best source for each is kept.
 
 The report's section order is set in `renderHtml` (`netlify/lib/briefing.mts`): At a glance, In the news
