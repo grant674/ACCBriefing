@@ -238,7 +238,7 @@ export async function searchNews(client: Anthropic, now: number) {
 
 Return ONLY a JSON array (no prose) of up to 8 articles, each:
 {"title": "...", "publication": "...", "date": "YYYY-MM-DD", "url": "...", "summary": "2-3 plain-language sentences: what happened, who is involved, and why it matters to people who follow the ACC"}
-Rules: copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. Summaries go straight to clients: report the news only, with no comments about the source, the search, or how a date was determined. If nothing qualifies, return [].`,
+Rules: one article per story. When several outlets cover the same development, return only the best one: the outlet that did the original reporting (Arizona outlets first), never an aggregator or rewrite when an original is available. Keep searching for different ACC stories instead of more versions of one. Copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. Summaries go straight to clients: report the news only, with no comments about the source, the search, or how a date was determined. If nothing qualifies, return [].`,
     }],
   });
   const seen = new Map<string, any>();
@@ -270,6 +270,72 @@ Rules: copy each url exactly as it appears in your search results. Include only 
   return { items: out, debug };
 }
 
+// ── One entry per news story ───────────────────────────────
+const titleWords = (t: string) => new Set(t.toLowerCase().replace(/[^a-z0-9 ]+/g, " ").split(" ").filter((w) => w.length > 3));
+function sameTitle(a: string, b: string) {
+  const x = titleWords(a), y = titleWords(b);
+  const shared = [...x].filter((w) => y.has(w)).length;
+  return shared >= 3 && shared / Math.min(x.size, y.size) >= 0.6;
+}
+const dedupeByTitle = (news: any[]) => news.filter((n, i) => !news.slice(0, i).some((m) => sameTitle(m.title, n.title)));
+const GROUP_TOOL = {
+  name: "submit_stories",
+  description: "Submit the articles grouped by underlying story.",
+  input_schema: {
+    type: "object",
+    properties: {
+      stories: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            articles: { type: "array", items: { type: "integer" }, description: "ids of every article about this story" },
+            best: { type: "integer", description: "id of the one article to keep" },
+            restatesRelease: { type: "boolean", description: "true if the kept article adds nothing beyond one of the ACC press releases" },
+          },
+          required: ["articles", "best", "restatesRelease"],
+        },
+      },
+    },
+    required: ["stories"],
+  },
+};
+// Group articles by the story they cover and keep the best source for each. Articles the model leaves
+// out are kept, so a slip can't silently lose a story; if the check fails, near-identical titles are removed.
+export async function dedupeNews(client: Anthropic, news: any[], releases: any[]) {
+  if (!news.length || news.length + releases.length < 2) return news;
+  try {
+    const msg = await createMessage(client, {
+      max_tokens: 2000,
+      tools: [GROUP_TOOL],
+      tool_choice: { type: "tool", name: GROUP_TOOL.name },
+      messages: [{
+        role: "user",
+        content: `These articles are candidates for one day's Arizona Corporation Commission news briefing. Group them by underlying story so the reader never sees the same story twice.
+
+Articles: ${JSON.stringify(news.map((n, id) => ({ id, publication: n.publication, date: n.date, title: n.title, summary: n.summary, url: n.url })))}
+ACC press releases shown separately: ${JSON.stringify(releases.map((x) => ({ title: x.title, text: String(x.excerpt || "").slice(0, 800) })))}
+
+Same story: the same case, decision or dispute, even with a different angle, headline or outlet, and including the request, response and reaction in one ongoing dispute. Different story: a separate case, company or decision. Two unrelated developments involving the same utility are different stories.
+For each story pick the best article: original reporting over aggregators, rewrites and stock-news feeds; then Arizona outlets; then the most recent and complete. Put every article id in exactly one story.`,
+      }],
+    });
+    const call = (msg.content as any[]).find((b) => b.type === "tool_use" && b.name === GROUP_TOOL.name);
+    if (!Array.isArray(call?.input?.stories)) throw new Error("no stories returned");
+    const seen = new Set<number>(), keep = new Set<number>();
+    for (const st of call.input.stories) {
+      const ids = (st.articles || []).filter((i: any) => Number.isInteger(i) && news[i] && !seen.has(i));
+      if (!ids.length) continue;
+      ids.forEach((i: number) => seen.add(i));
+      if (!(st.restatesRelease && releases.length)) keep.add(ids.includes(st.best) ? st.best : ids[0]);
+    }
+    return news.filter((_, i) => keep.has(i) || !seen.has(i));
+  } catch (e) {
+    console.warn("news grouping failed, using title match:", (e as Error)?.message || e);
+    return dedupeByTitle(news);
+  }
+}
+
 // ── Plain-language analysis of the collected ACC data ──────
 async function analyze(client: Anthropic, now: number, data: { dockets: any[]; events: any[]; releases: any[]; news: any[] }) {
   const payload = {
@@ -298,7 +364,7 @@ ${JSON.stringify(payload)}
 Call the submit_briefing tool with this content:
 {
   "subject": "Email subject line, e.g. 'ACC Daily Briefing — Mon, Oct 19: <the most notable item>'",
-  "atAGlance": ["2-4 one-sentence takeaways a busy reader needs most today"],
+  "atAGlance": ["2-4 one-sentence takeaways a busy reader needs most today, each about a different matter"],
   "events": [{"eventId": <number>, "summary": "1-2 sentences: what the hearing or meeting is about, who is involved, what is being decided, why it matters"}],
   "dockets": [{"docketId": <number>, "summary": "2-3 sentences. Sentence 1: what was filed or changed in this window, from newDocuments or activity. Then brief background: what the case is about, its stage, what the outcome could mean. Never word older background as if it just happened"}],
   "releases": [{"url": "<url exactly as given>", "summary": "2-3 sentences: action taken, who is affected, practical impact"}]
@@ -482,6 +548,10 @@ export async function generateBriefing(now = Date.now()) {
     releases: rl.status === "fulfilled" ? rl.value.recent : [], latestRelease: rl.status === "fulfilled" ? rl.value.latest : null, releasesError: err(rl, "releases"),
     news: nw.status === "fulfilled" ? nw.value.items : [], newsDebug: nw.status === "fulfilled" ? nw.value.debug : null, newsError: err(nw, "news"),
   };
+
+  const found = d.news.length;
+  d.news = await dedupeNews(client, d.news, d.releases);
+  if (d.newsDebug) d.newsDebug.duplicatesRemoved = found - d.news.length;
 
   let a: any = {};
   let analysisError: string | null = null;

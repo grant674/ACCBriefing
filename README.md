@@ -10,7 +10,7 @@ you can copy into Gmail with formatting and links intact.
 - **Events & hearings, today + 7 days** — the ACC calendar feed (`GetDates`), with rooms, dockets and dial-in lines.
 - **ACC press releases, last 48 hours (Mondays: since Friday)** — azcc.gov/news/home, full release text summarized.
 - **Local press, last 48 hours (Mondays: since Friday)** — Claude web search; any article whose link didn't come from the actual
-  search results is dropped.
+  search results is dropped. Articles are then grouped by story and only the best source for each is kept.
 
 The report's section order is set in `renderHtml` (`netlify/lib/briefing.mts`): At a glance, In the news
 (press coverage, then ACC press releases), Events and hearings, Docket activity.
