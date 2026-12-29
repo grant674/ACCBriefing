@@ -226,7 +226,21 @@ function parseJSONFrom(text: string): any {
 const normUrl = (u: string) => u.trim().replace(/^https?:\/\/(www\.)?/i, "").replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
 
 // ── Local news via web search (links verified against actual search results) ──
+// A search that saw results but proposed no articles is usually a misfire, so it gets one more try.
 export async function searchNews(client: Anthropic, now: number) {
+  const first = await searchNewsOnce(client, now);
+  if (first.debug.proposed > 0 || !first.debug.resultsSeen) return first;
+  console.warn("news search proposed no articles; retrying once");
+  try {
+    const second = await searchNewsOnce(client, now);
+    second.debug.retried = true;
+    return second;
+  } catch (e) {
+    console.warn("news search retry failed:", (e as Error)?.message || e);
+    return first;
+  }
+}
+async function searchNewsOnce(client: Anthropic, now: number) {
   const cutoffDay = azDate(windowStart(now));
   const msg = await createMessage(client, {
     max_tokens: 4000,
@@ -238,7 +252,7 @@ export async function searchNews(client: Anthropic, now: number) {
 
 Return ONLY a JSON array (no prose) of up to 8 articles, each:
 {"title": "...", "publication": "...", "date": "YYYY-MM-DD", "url": "...", "summary": "2-3 plain-language sentences: what happened, who is involved, and why it matters to people who follow the ACC"}
-Rules: one article per story. When several outlets cover the same development, return only the best one: the outlet that did the original reporting (Arizona outlets first), never an aggregator or rewrite when an original is available. Keep searching for different ACC stories instead of more versions of one. Copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. Summaries go straight to clients: report the news only, with no comments about the source, the search, or how a date was determined. If nothing qualifies, return [].`,
+Rules: search for several different ACC topics, not just the biggest story. If outlets cover the same story, include them all; duplicates are removed in a later step. Copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. Summaries go straight to clients: report the news only, with no comments about the source, the search, or how a date was determined. If nothing qualifies, return [].`,
     }],
   });
   const seen = new Map<string, any>();
@@ -369,7 +383,7 @@ Call the submit_briefing tool with this content:
   "dockets": [{"docketId": <number>, "summary": "2-3 sentences. Sentence 1: what was filed or changed in this window, from newDocuments or activity. Then brief background: what the case is about, its stage, what the outcome could mean. Never word older background as if it just happened"}],
   "releases": [{"url": "<url exactly as given>", "summary": "2-3 sentences: action taken, who is affected, practical impact"}]
 }
-Check every takeaway and docket summary against pressCoverage and newsReleases before you submit. A docket status such as "Open Meeting Pending" can lag behind events: if coverage reports that the Commission has already voted or acted, say so, attribute it to the outlet, and do not describe the case as awaiting that vote.
+Check every takeaway and docket summary against pressCoverage and newsReleases before you submit. A docket status such as "Open Meeting Pending" can lag behind events: if coverage reports that the Commission has already voted or acted, say so, attribute it to the outlet, and do not describe the case as awaiting that vote. Without coverage or a filing that confirms it, report such a status only as what the docket lists; never state or imply that a vote, hearing or decision is still to come, because it may already have happened.
 Include a summary for every event and every news release given. For dockets, choose the 12 most significant (rate cases, siting cases, securities actions, rulemakings, and large utilities first) and summarize those; the rest are listed automatically. Return [] for any empty section.`,
     }],
   });
