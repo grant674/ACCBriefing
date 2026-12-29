@@ -59,17 +59,17 @@ export function noteHtml(note?: string) {
   const t = (note || "").trim();
   if (!t) return "";
   const body = t.split(/\n{2,}/).map((para) => `<p style="margin:0 0 8px;">${esc(para).replace(/\n/g, "<br>")}</p>`).join("");
-  return `<div style="font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:1.55;color:#302c1e;background:#f7f2ec;border-left:4px solid #c96c4d;padding:12px 16px 6px;margin:0 0 20px;max-width:720px;">`
-    + `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#a24f33;margin:0 0 8px;font-weight:bold;">Note from ${esc(BRAND.name)}</p>${body}</div>`;
+  return `<div style="font-family:'Public Sans',Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55;color:#302c1e;background:#edf2ef;padding:16px 18px 8px;margin:0 0 28px;max-width:680px;box-sizing:border-box;">`
+    + `<p style="font-size:15px;color:#302c1e;margin:0 0 6px;font-weight:bold;">Note from ${esc(BRAND.name)}</p>${body}</div>`;
 }
 
 function wrap(briefingHtml: string, banner?: string, note?: string) {
-  const top = `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#6b6656;margin:0 0 16px;">`
-    + `<a href="${SITE_URL}" style="color:#a24f33;">View online or save as PDF</a></p>`;
+  const top = `<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#62645c;margin:0 0 20px;">`
+    + `<a href="${SITE_URL}" style="color:#17605a;">View online or save as PDF</a></p>`;
   const warn = banner
     ? `<p style="font-family:Arial,Helvetica,sans-serif;font-size:13px;background:#fbeceb;border:1px solid #efc4c2;color:#9b2226;padding:10px 12px;margin:0 0 16px;">${esc(banner)}</p>`
     : "";
-  const foot = `<p style="font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#8a8574;margin:20px 0 0;">`
+  const foot = `<p style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#62645c;margin:20px 0 0;">`
     + `You're receiving the ACC Daily Briefing from ${esc(BRAND.name)}. Reply to this email with questions, or to stop receiving it.</p>`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>`
     + `<body style="margin:0;padding:24px 16px;background:#ffffff;">${warn}${top}${noteHtml(note)}${briefingHtml}${foot}</body></html>`;

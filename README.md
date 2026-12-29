@@ -5,12 +5,15 @@ summarizes it in plain language with Claude (via Netlify AI Gateway), and shows 
 you can copy into Gmail with formatting and links intact.
 
 ## What it pulls
-- **Docket activity, last 48 hours** — eDocket's own data feed (`efiling.azcc.gov/api/eDocket/GetRecentDockets`),
+- **Docket activity, last 48 hours (Mondays: since Friday 6:00 AM)** — eDocket's own data feed (`efiling.azcc.gov/api/eDocket/GetRecentDockets`),
   plus each docket's newly filed documents (type, filer, party, date) with direct links.
 - **Events & hearings, today + 7 days** — the ACC calendar feed (`GetDates`), with rooms, dockets and dial-in lines.
-- **ACC news releases, last 48 hours** — azcc.gov/news/home, full release text summarized.
-- **Local press, last 48 hours** — Claude web search; any article whose link didn't come from the actual
+- **ACC press releases, last 48 hours (Mondays: since Friday)** — azcc.gov/news/home, full release text summarized.
+- **Local press, last 48 hours (Mondays: since Friday)** — Claude web search; any article whose link didn't come from the actual
   search results is dropped.
+
+The report's section order is set in `renderHtml` (`netlify/lib/briefing.mts`): At a glance, In the news
+(press coverage, then ACC press releases), Events and hearings, Docket activity.
 
 ## How it runs
 - `netlify/functions/daily-briefing.mts` — scheduled, 6:00 AM Arizona (13:00 UTC; Arizona has no DST).
@@ -21,7 +24,7 @@ you can copy into Gmail with formatting and links intact.
 ## Deploy (from this folder, in a normal terminal)
 ```
 npx netlify-cli login
-npx netlify-cli deploy --build --prod --site 845385c6-ef51-4494-aac5-48cf21ccd589
+npx netlify-cli deploy --build --prod --site fd4c49c6-6da3-43ea-a983-b3503a5b8b08
 ```
 
 ## AI credentials

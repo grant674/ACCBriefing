@@ -43,6 +43,12 @@ const fmtTime = (ms: number) => fmt(ms, { hour: "numeric", minute: "2-digit" });
 const parseAz = (s: string) => Date.parse(/[zZ]$|[+-]\d\d:\d\d$/.test(s) ? s : `${s}-07:00`);
 const fmtYmd = (ymd: string) => fmtShort(Date.parse(`${ymd}T12:00:00-07:00`));
 
+// How far back dockets, press and releases go: 48 hours, except Mondays, which reach back to Friday's
+// 6:00 AM build. No email goes out on weekends, so later Friday activity would otherwise never be emailed.
+const isMondayAz = (ms: number) => fmt(ms, { weekday: "short" }) === "Mon";
+export const windowStart = (now: number) => isMondayAz(now) ? azStartOfDay(now - 72 * HOUR) + 6 * HOUR : now - 48 * HOUR;
+const windowLabel = (now: number) => isMondayAz(now) ? "since Friday" : "last 48 hours";
+
 // ── Fetch helpers ──────────────────────────────────────────
 async function getJSON(url: string, timeoutMs = 30_000): Promise<any> {
   const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
@@ -79,12 +85,15 @@ const htmlToText = (html: string) =>
 
 // ── Source 1: Recent docket activity (eDocket feed) ────────
 export async function collectDockets(now: number) {
-  const cutoff = now - 48 * HOUR;
+  const cutoff = windowStart(now);
   const cutoffDay = azDate(cutoff);
   const rows: any[] = await getJSON(`${EFILING_API}/eDocket/GetRecentDockets`);
   const byId = new Map<number, any>();
   for (const r of rows) {
-    const t = parseAz(r.modifiedOnDateTime);
+    // The feed stamps "Status Changed" rows in UTC but filings in Arizona time. Read as Arizona time,
+    // status changes land 7 hours in the future and stay in the window 7 hours too long.
+    const stamp = String(r.modifiedOnDateTime || "");
+    const t = /^status changed$/i.test(clean(r.activityType)) && !/[zZ]$|[+-]\d\d:\d\d$/.test(stamp) ? Date.parse(`${stamp}Z`) : parseAz(stamp);
     if (!(t >= cutoff)) continue;
     let d = byId.get(r.details);
     if (!d) {
@@ -106,6 +115,7 @@ export async function collectDockets(now: number) {
       .filter((x: any) => typeof x.filedDate === "string" && x.filedDate.slice(0, 10) >= cutoffDay)
       .sort((a: any, b: any) => String(b.filedDate).localeCompare(String(a.filedDate)) || b.documentID - a.documentID);
     d.newDocumentCount = docs.length;
+    d.documentKey = docs.map((x: any) => x.documentID).sort().join(",");
     d.documents = docs.slice(0, 12).map((x: any) => ({
       type: clean(x.description || x.documentDesc) || "Document",
       filedBy: clean(x.filedBy),
@@ -115,7 +125,26 @@ export async function collectDockets(now: number) {
     }));
   });
 
-  return dockets.map((d) => ({ ...d, activityTypes: [...d.activityTypes], url: `${EDOCKET_WEB}/search/docket-search/item-detail/${d.docketId}` }));
+  return groupJoint(dockets.map((d) => ({ ...d, activityTypes: [...d.activityTypes], url: `${EDOCKET_WEB}/search/docket-search/item-detail/${d.docketId}` })));
+}
+
+// A joint application has one docket per company, each carrying the same filings. Show it once.
+export function groupJoint(dockets: any[]) {
+  const groups = new Map<string, any>();
+  for (const d of dockets) {
+    const key = d.documentKey ? `${d.title.toLowerCase()}|${d.documentKey}` : `id:${d.docketId}`;
+    const g = groups.get(key);
+    if (g) g.related.push({ docketNumber: d.docketNumber, company: d.company, url: d.url });
+    else groups.set(key, { ...d, related: [] });
+  }
+  return [...groups.values()];
+}
+// Docket numbers carry the year the case was opened, e.g. E-01345A-25-0105 → 2025.
+export function openedYear(docketNumber: string, now: number) {
+  const m = docketNumber.match(/-(\d{2})-\d{4}(?:-\d+)?$/);
+  if (!m) return null;
+  const y = 2000 + Number(m[1]);
+  return y > Number(azDate(now).slice(0, 4)) ? y - 100 : y;
 }
 
 // ── Source 2: Events & hearings, today through +7 days ─────
@@ -148,7 +177,7 @@ export async function collectEvents(now: number) {
 
 // ── Source 3: ACC news releases ────────────────────────────
 export async function collectReleases(now: number) {
-  const cutoffDay = azDate(now - 48 * HOUR);
+  const cutoffDay = azDate(windowStart(now));
   const html = await getText(SOURCES.newsReleases);
   const found = new Map<string, { url: string; date: string; title: string }>();
   const re = /<a\b[^>]*href="((?:https?:\/\/(?:www\.)?azcc\.gov)?\/news\/home\/(\d{4})\/(\d{2})\/(\d{2})\/[^"#?]+)"[^>]*>([\s\S]*?)<\/a>/gi;
@@ -198,7 +227,7 @@ const normUrl = (u: string) => u.trim().replace(/^https?:\/\/(www\.)?/i, "").rep
 
 // ── Local news via web search (links verified against actual search results) ──
 export async function searchNews(client: Anthropic, now: number) {
-  const cutoffDay = azDate(now - 48 * HOUR);
+  const cutoffDay = azDate(windowStart(now));
   const msg = await createMessage(client, {
     max_tokens: 4000,
     tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 6,
@@ -209,7 +238,7 @@ export async function searchNews(client: Anthropic, now: number) {
 
 Return ONLY a JSON array (no prose) of up to 8 articles, each:
 {"title": "...", "publication": "...", "date": "YYYY-MM-DD", "url": "...", "summary": "2-3 plain-language sentences: what happened, who is involved, and why it matters to people who follow the ACC"}
-Rules: copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. If nothing qualifies, return [].`,
+Rules: copy each url exactly as it appears in your search results. Include only articles you can date on or after ${cutoffDay}. Skip anything that is not substantially about the ACC. Summaries go straight to clients: report the news only, with no comments about the source, the search, or how a date was determined. If nothing qualifies, return [].`,
     }],
   });
   const seen = new Map<string, any>();
@@ -248,10 +277,11 @@ async function analyze(client: Anthropic, now: number, data: { dockets: any[]; e
     events: data.events.map((e) => ({ eventId: e.eventId, when: `${fmtShort(e.start)} ${fmtTime(e.start)}`, type: e.type, subject: e.subject,
       dockets: e.dockets.map((d: any) => d.number), companies: e.companies, location: e.location, notes: (e.notes || "").slice(0, 300) })),
     dockets: data.dockets.map((d) => ({ docketId: d.docketId, docketNumber: d.docketNumber, company: d.company, matter: d.title.slice(0, 600),
-      docketType: d.docketType, caseType: d.caseType, status: d.status, activity: d.activityTypes, newDocumentCount: d.newDocumentCount,
+      docketType: d.docketType, caseType: d.caseType, status: d.status, activity: d.activityTypes, caseOpened: openedYear(d.docketNumber, now),
+      alsoFiledIn: (d.related || []).map((x: any) => `${x.docketNumber} (${x.company})`), newDocumentCount: d.newDocumentCount,
       newDocuments: d.documents.map((x: any) => `${x.date}: ${x.type}${x.filedBy ? ` — filed by ${x.filedBy}` : ""}${x.filedFor ? ` for ${x.filedFor}` : ""}`) })),
     newsReleases: data.releases.map((r) => ({ url: r.url, date: r.date, title: r.title, text: r.excerpt })),
-    newsHeadlines: data.news.map((n) => `${n.publication}: ${n.title}`),
+    pressCoverage: data.news.map((n) => ({ publication: n.publication, date: n.date, title: n.title, summary: n.summary })),
   };
   const msg = await createMessage(client, {
     max_tokens: 12000,
@@ -261,7 +291,7 @@ async function analyze(client: Anthropic, now: number, data: { dockets: any[]; e
     system: `You are a senior public affairs analyst who covers the Arizona Corporation Commission (ACC) for an Arizona government relations firm. You turn raw regulatory records into a plain-language morning briefing for readers who know Arizona policy but are not lawyers. Explain what each item means and why it matters (for ratepayers, utilities, developers, investors) instead of restating titles. Briefly define unavoidable jargon (e.g. CEC, fair value, rate case, procedural conference). Use only the facts provided plus general knowledge of how ACC proceedings work; never invent outcomes, votes, numbers, or filing contents. When a record only says a document was filed, describe what that type of filing usually signals at that stage, and say so carefully.`,
     messages: [{
       role: "user",
-      content: `Here is the ACC data collected this morning (dockets: activity in the last 48 hours; events: today through the next 7 days; news releases: last 48 hours):
+      content: `Here is the ACC data collected this morning (dockets and press coverage: ${windowLabel(now)}; events: today through the next 7 days; news releases: ${windowLabel(now)}):
 
 ${JSON.stringify(payload)}
 
@@ -270,9 +300,10 @@ Call the submit_briefing tool with this content:
   "subject": "Email subject line, e.g. 'ACC Daily Briefing — Mon, Oct 19: <the most notable item>'",
   "atAGlance": ["2-4 one-sentence takeaways a busy reader needs most today"],
   "events": [{"eventId": <number>, "summary": "1-2 sentences: what the hearing or meeting is about, who is involved, what is being decided, why it matters"}],
-  "dockets": [{"docketId": <number>, "summary": "2-3 sentences: which company, what the case is about, what was just filed or changed, what stage it is at, and what the outcome could mean"}],
+  "dockets": [{"docketId": <number>, "summary": "2-3 sentences. Sentence 1: what was filed or changed in this window, from newDocuments or activity. Then brief background: what the case is about, its stage, what the outcome could mean. Never word older background as if it just happened"}],
   "releases": [{"url": "<url exactly as given>", "summary": "2-3 sentences: action taken, who is affected, practical impact"}]
 }
+Check every takeaway and docket summary against pressCoverage and newsReleases before you submit. A docket status such as "Open Meeting Pending" can lag behind events: if coverage reports that the Commission has already voted or acted, say so, attribute it to the outlet, and do not describe the case as awaiting that vote.
 Include a summary for every event and every news release given. For dockets, choose the 12 most significant (rate cases, siting cases, securities actions, rulemakings, and large utilities first) and summarize those; the rest are listed automatically. Return [] for any empty section.`,
     }],
   });
@@ -304,20 +335,28 @@ const SUBMIT_TOOL = {
 
 // ── HTML rendering (inline styles so it pastes cleanly into Gmail) ──
 const esc = (s: unknown) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const C = { ink: "#302c1e", muted: "#6b6656", rule: "#e2ddd2", accent: "#a24f33", accentBright: "#c96c4d", link: "#1d4ed8", soft: "#f7f2ec" };
+// Palette: the logo's near-black olive on white, with a copper-patina green for links. The logo's
+// orange dot is the only orange on the page. Email clients without Public Sans fall back to Helvetica/Arial.
+const C = { ink: "#302c1e", muted: "#62645c", rule: "#d5d8d2", link: "#17605a" };
+const FONT = `'Public Sans',Helvetica,Arial,sans-serif`;
 const S = {
-  wrap: `font-family:Georgia,'Times New Roman',serif;color:${C.ink};max-width:720px;line-height:1.55;font-size:15px;`,
-  h1: `font-size:24px;margin:0 0 4px;font-weight:bold;color:${C.ink};`,
-  meta: `font-family:Arial,Helvetica,sans-serif;font-size:12px;color:${C.muted};margin:0 0 18px;`,
-  h2: `font-family:Arial,Helvetica,sans-serif;font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:${C.accent};border-bottom:2px solid ${C.accent};padding-bottom:4px;margin:26px 0 12px;`,
-  h3: `font-family:Arial,Helvetica,sans-serif;font-size:13px;font-weight:bold;color:${C.muted};margin:14px 0 6px;`,
-  item: `margin:0 0 14px;`,
-  label: `font-family:Arial,Helvetica,sans-serif;font-size:12px;color:${C.muted};`,
+  wrap: `font-family:${FONT};color:${C.ink};max-width:680px;line-height:1.55;font-size:15px;`,
+  h1: `font-size:30px;line-height:1.15;margin:22px 0 0;font-weight:bold;letter-spacing:-.015em;color:${C.ink};`,
+  date: `font-size:17px;margin:4px 0 0;color:${C.ink};`,
+  meta: `font-size:13px;color:${C.muted};margin:6px 0 0;`,
+  h2: `font-size:21px;line-height:1.25;font-weight:bold;letter-spacing:-.01em;color:${C.ink};border-top:3px solid ${C.ink};padding-top:12px;margin:38px 0 14px;`,
+  h2note: `font-size:13px;font-weight:normal;letter-spacing:0;color:${C.muted};`,
+  h3: `font-size:15px;font-weight:bold;color:${C.ink};border-top:1px solid ${C.rule};padding-top:10px;margin:18px 0 10px;`,
+  item: `margin:0 0 22px;`,
+  title: `font-size:16px;line-height:1.35;font-weight:bold;`,
+  label: `font-size:13px;color:${C.muted};`,
   a: `color:${C.link};text-decoration:underline;`,
-  small: `font-family:Arial,Helvetica,sans-serif;font-size:12.5px;color:${C.muted};margin:4px 0 0;`,
-  glance: `background:${C.soft};border-left:4px solid ${C.accentBright};padding:10px 14px;margin:0 0 6px;`,
-  empty: `font-style:italic;color:${C.muted};margin:0 0 10px;`,
+  small: `font-size:13px;line-height:1.6;color:${C.muted};margin:5px 0 0;`,
+  glance: `font-size:17px;line-height:1.5;margin:0 0 14px;`,
+  empty: `color:${C.muted};margin:0 0 10px;`,
 };
+const heading = (text: string, note = "") =>
+  `<p class="acc-h2" style="${S.h2}">${esc(text)}${note ? ` <span style="${S.h2note}">&nbsp;${esc(note)}</span>` : ""}</p>`;
 const link = (href: string, text: string) => `<a href="${esc(href)}" style="${S.a}">${esc(text)}</a>`;
 // Plain text with any web addresses turned into links (e.g. a project website or Teams link in event notes).
 const linkify = (text: string) =>
@@ -328,26 +367,46 @@ const linkify = (text: string) =>
     return link(url, shown.length > 48 ? `${shown.split("/")[0]}/…` : shown) + esc(tail);
   }).join("");
 
-function renderHtml(now: number, d: any, a: any, notes: string[]) {
+export function renderHtml(now: number, d: any, a: any, notes: string[]) {
   const evSum = new Map((a.events || []).map((x: any) => [Number(x.eventId), clean(x.summary)]));
   const dkSum = new Map((a.dockets || []).map((x: any) => [Number(x.docketId), clean(x.summary)]));
   const rlSum = new Map((a.releases || []).map((x: any) => [normUrl(String(x.url || "")), clean(x.summary)]));
-  const cutoff = now - 48 * HOUR;
+  const cutoff = windowStart(now);
   const out: string[] = [];
   out.push(`<div style="${S.wrap}">`);
-  out.push(`<table role="presentation" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 6px;"><tr>`
-    + `<td style="vertical-align:middle;padding:0 14px 0 0;"><img src="${esc(BRAND.logoUrl)}" alt="${esc(BRAND.name)}" height="34" style="height:34px;width:auto;display:block;border:0;"></td>`
-    + `<td style="vertical-align:middle;border-left:1px solid ${C.rule};padding:0 0 0 14px;"><p style="${S.h1}">ACC Daily Briefing</p></td>`
-    + `</tr></table>`);
-  out.push(`<p style="${S.meta}">Arizona Corporation Commission · ${esc(fmtLongDay(now))} · Activity since ${esc(fmtShort(cutoff))} ${esc(fmtTime(cutoff))} · Calendar through ${esc(fmtShort(now + 7 * DAY))}</p>`);
+  out.push(`<img src="${esc(BRAND.logoUrl)}" alt="${esc(BRAND.name)}" height="30" style="height:30px;width:auto;display:block;border:0;">`);
+  out.push(`<p style="${S.h1}">ACC Daily Briefing</p>`);
+  out.push(`<p style="${S.date}">${esc(fmtLongDay(now))}</p>`);
+  out.push(`<p style="${S.meta}">Arizona Corporation Commission filings since ${esc(fmtShort(cutoff))}, ${esc(fmtTime(cutoff))}, and hearings through ${esc(fmtShort(now + 7 * DAY))}.</p>`);
 
   if ((a.atAGlance || []).length) {
-    out.push(`<p class="acc-h2" style="${S.h2}">At a glance</p>`);
+    out.push(heading("At a glance"));
     for (const g of a.atAGlance) out.push(`<p class="acc-glance" style="${S.glance}">${esc(g)}</p>`);
   }
 
-  // Events
-  out.push(`<p class="acc-h2" style="${S.h2}">Events &amp; hearings — next 7 days</p>`);
+  // News (press coverage): directly under At a glance
+  out.push(heading("In the news", windowLabel(now)));
+  if (!d.news.length) out.push(`<p style="${S.empty}">${d.newsError ? "The news search was unavailable this morning." : `No qualifying ACC news coverage found ${isMondayAz(now) ? "since Friday" : "in the last 48 hours"}.`}</p>`);
+  for (const n of d.news) {
+    out.push(`<div class="acc-item" style="${S.item}"><span style="${S.title}">${link(n.url, n.title)}</span>`
+      + `<br><span style="${S.label}">${esc([n.publication, fmtYmd(n.date)].filter(Boolean).join(", "))}</span>`
+      + `<br>${esc(n.summary)}</div>`);
+  }
+
+  // ACC press releases (azcc.gov): second half of In the news
+  out.push(`<p class="acc-h3" style="${S.h3}">ACC press releases <span style="${S.h2note}">&nbsp;${windowLabel(now)}</span></p>`);
+  if (!d.releases.length) {
+    out.push(`<p style="${S.empty}">${d.releasesError ? "The ACC news page could not be reached this morning." : `No new releases ${isMondayAz(now) ? "since Friday" : "in the last 48 hours"}.`}`
+      + (d.latestRelease ? ` Most recent: ${link(d.latestRelease.url, d.latestRelease.title)} (${esc(fmtYmd(d.latestRelease.date))}).` : "") + `</p>`);
+  }
+  for (const r of d.releases) {
+    const summary = rlSum.get(normUrl(r.url));
+    out.push(`<div class="acc-item" style="${S.item}"><span style="${S.title}">${link(r.url, r.title)}</span>`
+      + `<br><span style="${S.label}">${esc(fmtYmd(r.date))}</span>${summary ? `<br>${esc(summary)}` : ""}</div>`);
+  }
+
+  // Events: time in its own column, like a hearing calendar
+  out.push(heading("Events and hearings", "next 7 days"));
   if (!d.events.length) out.push(`<p style="${S.empty}">${d.eventsError ? "The ACC calendar could not be reached this morning." : "No events scheduled."} ${link(SOURCES.calendar, "Open the ACC calendar")}</p>`);
   let day = "";
   for (const e of d.events) {
@@ -355,60 +414,55 @@ function renderHtml(now: number, d: any, a: any, notes: string[]) {
     if (dh !== day) { day = dh; out.push(`<p class="acc-h3" style="${S.h3}">${esc(dh)}</p>`); }
     const dockets = e.dockets.map((x: any) => link(x.url, x.number)).join(", ");
     const summary = evSum.get(Number(e.eventId));
-    out.push(`<div class="acc-item" style="${S.item}"><strong>${esc(fmtTime(e.start))} — ${esc(e.type)}</strong>${e.companies.length ? `: ${esc(e.companies.join(", "))}` : ""}`
+    const details = [e.location && esc(e.location), dockets && `${e.dockets.length > 1 ? "Dockets" : "Docket"} ${dockets}`,
+      e.notes && linkify(e.notes.length > 400 ? e.notes.slice(0, 397) + "…" : e.notes)].filter(Boolean).join("<br>");
+    out.push(`<table class="acc-item" role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;margin:0 0 18px;font-family:${FONT};color:${C.ink};font-size:15px;line-height:1.55;"><tr>`
+      + `<td width="82" style="width:82px;vertical-align:top;padding:0 10px 0 0;white-space:nowrap;">${esc(fmtTime(e.start))}</td>`
+      + `<td style="vertical-align:top;padding:0;"><span style="${S.title}">${esc(e.type)}${e.companies.length ? `: ${esc(e.companies.join(", "))}` : ""}</span>`
       + (summary ? `<br>${esc(summary)}` : e.subject ? `<br>${esc(e.subject)}` : "")
-      + `<p style="${S.small}">${[e.location && esc(e.location), dockets && `Docket ${dockets}`, e.notes && linkify(e.notes.length > 400 ? e.notes.slice(0, 397) + "…" : e.notes)].filter(Boolean).join(" · ")}</p></div>`);
+      + (details ? `<p style="${S.small}">${details}</p>` : "") + `</td></tr></table>`);
   }
 
   // Dockets
-  out.push(`<p class="acc-h2" style="${S.h2}">Docket activity — last 48 hours</p>`);
-  if (!d.dockets.length) out.push(`<p style="${S.empty}">${d.docketsError ? "eDocket could not be reached this morning." : "No docket activity in the last 48 hours."} ${link(SOURCES.recentDockets, "Open eDocket")}</p>`);
+  out.push(heading("Docket activity", `since ${fmtShort(cutoff)}, ${fmtTime(cutoff)}`));
+  if (!d.dockets.length) out.push(`<p style="${S.empty}">${d.docketsError ? "eDocket could not be reached this morning." : `No docket activity ${isMondayAz(now) ? "since Friday" : "in the last 48 hours"}.`} ${link(SOURCES.recentDockets, "Open eDocket")}</p>`);
   const featured = d.dockets.filter((x: any) => dkSum.has(Number(x.docketId)));
   const rest = d.dockets.filter((x: any) => !dkSum.has(Number(x.docketId)));
   const docList = (x: any, max: number) => {
-    if (!x.documents.length) return x.activityTypes.length ? `<p style="${S.small}">${esc(x.activityTypes.join(", "))}</p>` : "";
+    if (!x.documents.length) return "";
     const items = x.documents.slice(0, max).map((doc: any) =>
-      `${link(doc.url, doc.type)}${doc.filedBy ? ` — ${esc(doc.filedBy)}` : ""}${doc.filedFor ? ` for ${esc(doc.filedFor)}` : ""} (${esc(fmtYmd(doc.date))})`);
-    const more = x.newDocumentCount > max ? ` · ${link(x.url, `+${x.newDocumentCount - max} more`)}` : "";
-    return `<p style="${S.small}">${items.join("<br>")}${more}</p>`;
+      `${link(doc.url, doc.type)}${doc.filedBy ? `, ${esc(doc.filedBy)}` : ""}${doc.filedFor ? ` for ${esc(doc.filedFor)}` : ""} (${esc(fmtYmd(doc.date))})`);
+    if (x.newDocumentCount > max) items.push(link(x.url, `${x.newDocumentCount - max} more on eDocket`));
+    return `<p style="${S.small}">${items.join("<br>")}</p>`;
   };
+  // What put the docket on today's list, plus how old the case is, so new activity in an old case reads as such.
+  const whatsNew = (x: any) => {
+    const n = x.newDocumentCount || 0;
+    const news = n ? `${n} new filing${n === 1 ? "" : "s"}` : x.activityTypes.includes("Status Changed") ? "Status changed, no new filings" : x.activityTypes.join(", ");
+    const year = openedYear(x.docketNumber, now);
+    return `<strong style="color:${C.ink};">${esc(news)}, ${n > 1 ? "latest " : ""}${esc(fmtShort(x.lastActivity))}</strong>${year ? ` &nbsp;Case opened ${year}` : ""}`;
+  };
+  const alsoIn = (x: any) => !x.related?.length ? "" :
+    `<p style="${S.small}">Same filings in ${x.related.length} related docket${x.related.length === 1 ? "" : "s"}: ${x.related.map((o: any) => `${esc(o.company)} (${link(o.url, o.docketNumber)})`).join("; ")}</p>`;
   for (const x of featured) {
-    out.push(`<div class="acc-item" style="${S.item}"><strong>${link(x.url, x.docketNumber)} — ${esc(x.company)}</strong>`
-      + `${x.caseType ? ` <span style="${S.label}">(${esc([x.docketType, x.caseType].filter(Boolean).join(" · "))})</span>` : ""}`
-      + `<br>${esc(dkSum.get(Number(x.docketId)))}${docList(x, 6)}</div>`);
+    const kind = [x.docketType, x.caseType].filter(Boolean).join(", ");
+    out.push(`<div class="acc-item" style="${S.item}"><span style="${S.title}">${esc(x.company)}</span>`
+      + `<br><span style="${S.label}">${link(x.url, x.docketNumber)}${kind ? ` &nbsp;${esc(kind)}` : ""}<br>${whatsNew(x)}</span>`
+      + `<br>${esc(dkSum.get(Number(x.docketId)))}${docList(x, 6)}${alsoIn(x)}</div>`);
   }
   if (rest.length) {
     out.push(`<p class="acc-h3" style="${S.h3}">Other docket activity (${rest.length})</p>`);
     for (const x of rest) {
-      out.push(`<div class="acc-item" style="margin:0 0 8px;font-size:14px;">${link(x.url, x.docketNumber)} — ${esc(x.company)}`
-        + `<span style="${S.label}"> · ${esc(x.title.length > 160 ? x.title.slice(0, 157) + "…" : x.title)}</span>${docList(x, 3)}</div>`);
+      out.push(`<div class="acc-item" style="margin:0 0 16px;font-size:14px;"><strong>${esc(x.company)}</strong> &nbsp;${link(x.url, x.docketNumber)}`
+        + `<br><span style="${S.label}">${whatsNew(x)}<br>${esc(x.title.length > 160 ? x.title.slice(0, 157) + "…" : x.title)}</span>${docList(x, 3)}${alsoIn(x)}</div>`);
     }
   }
 
-  // News releases
-  out.push(`<p class="acc-h2" style="${S.h2}">ACC news releases — last 48 hours</p>`);
-  if (!d.releases.length) {
-    out.push(`<p style="${S.empty}">${d.releasesError ? "The ACC news page could not be reached this morning." : "No new releases in the last 48 hours."}`
-      + (d.latestRelease ? ` Most recent: ${link(d.latestRelease.url, d.latestRelease.title)} (${esc(fmtYmd(d.latestRelease.date))}).` : "") + `</p>`);
-  }
-  for (const r of d.releases) {
-    out.push(`<div class="acc-item" style="${S.item}"><strong>${link(r.url, r.title)}</strong> <span style="${S.label}">${esc(fmtYmd(r.date))}</span>`
-      + `${rlSum.get(normUrl(r.url)) ? `<br>${esc(rlSum.get(normUrl(r.url)))}` : ""}<p style="${S.small}">${link(r.url, "Read full release")}</p></div>`);
-  }
-
-  // News
-  out.push(`<p class="acc-h2" style="${S.h2}">In the news — last 48 hours</p>`);
-  if (!d.news.length) out.push(`<p style="${S.empty}">${d.newsError ? "The news search was unavailable this morning." : "No qualifying ACC news coverage found in the last 48 hours."}</p>`);
-  for (const n of d.news) {
-    out.push(`<div class="acc-item" style="${S.item}"><strong>${esc(n.publication)}: ${esc(n.title)}</strong> <span style="${S.label}">${esc(fmtYmd(n.date))}</span>`
-      + `<br>${esc(n.summary)}<p style="${S.small}">${link(n.url, `Read full article — ${n.publication || "source"}`)}</p></div>`);
-  }
-
-  out.push(`<p class="acc-h2" style="${S.h2}">Sources</p><p style="${S.small}">${link(SOURCES.recentDockets, "eDocket: Recent Docket Activity")} · ${link(SOURCES.todaysEvents, "ACC: Today's Events")} · ${link(SOURCES.calendar, "ACC calendar")} · ${link(SOURCES.newsReleases, "ACC News Releases")}</p>`);
+  out.push(`<div class="acc-brand-note" style="border-top:1px solid ${C.rule};margin:34px 0 0;padding-top:12px;">`);
+  out.push(`<p style="${S.small}">Sources: ${link(SOURCES.recentDockets, "recent dockets")}, ${link(SOURCES.todaysEvents, "today's events")}, ${link(SOURCES.calendar, "ACC calendar")}, ${link(SOURCES.newsReleases, "ACC press releases")}. Other press coverage comes from a web search.</p>`);
   if (notes.length) out.push(`<p style="${S.small}">Notes: ${esc(notes.join(" "))}</p>`);
-  out.push(`<p class="acc-brand-note" style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:${C.muted};border-top:1px solid ${C.rule};margin:24px 0 0;padding-top:10px;">`
-    + `Prepared by <strong style="color:${C.ink};">${esc(BRAND.name)}</strong> · Generated ${esc(fmtLongDay(now))} at ${esc(fmtTime(now))} Arizona time from Arizona Corporation Commission public records. `
-    + `Summaries are AI-assisted; confirm details in the linked filings.</p>`);
+  out.push(`<p style="${S.small}">Prepared by <strong style="color:${C.ink};">${esc(BRAND.name)}</strong> on ${esc(fmtLongDay(now))} at ${esc(fmtTime(now))} Arizona time. `
+    + `Summaries are AI-assisted; confirm details in the linked filings.</p></div>`);
   out.push(`</div>`);
   return out.join("\n");
 }

@@ -87,30 +87,31 @@ export default function App() {
   return (
     <div className="page">
       {showCompose && <ComposePanel onClose={() => { setShowCompose(false); if (isComposeHash()) history.replaceState(null, "", location.pathname); }} />}
-      <header className="masthead">
-        <div className="brand">
-          {logoOk && <img className="brand-logo" src={LOGO} alt={BRAND} onError={() => setLogoOk(false)} />}
-          <div>
-            <p className="kicker">Arizona Corporation Commission</p>
-            <h1>ACC Daily Briefing</h1>
-            <p className="when">
-              {b ? `Generated ${fmtWhen(b.generatedAt)} Arizona time` : "Dockets · hearings · releases · press"}
-            </p>
-          </div>
-        </div>
-        <div className="masthead-actions">
-          {!showCompose && <button className="linklike team-link" onClick={() => setShowCompose(true)}>Team</button>}
-          {data?.dates?.length > 1 && (
-            <select value={date} onChange={(e) => setDate(e.target.value)} aria-label="Choose a briefing date">
-              <option value="">Latest</option>
-              {data.dates.map((d) => <option key={d} value={d}>{fmtDate(d)}</option>)}
-            </select>
-          )}
-        </div>
+      <header className="bar">
+        {data?.dates?.length > 1 && (
+          <select value={date} onChange={(e) => setDate(e.target.value)} aria-label="Choose a briefing date">
+            <option value="">Latest briefing</option>
+            {data.dates.map((d) => <option key={d} value={d}>{fmtDate(d)}</option>)}
+          </select>
+        )}
+        {b && <button onClick={savePdf} title="Opens the print dialog. Choose “Save as PDF” as the destination.">Save as PDF</button>}
+        <span className="spacer" />
+        {b && (
+          <>
+            <button onClick={() => copyRich(b.subject, b.subject, "subject")} title={b.subject}>
+              {copied === "subject" ? "Subject copied" : "Copy subject"}
+            </button>
+            <button onClick={() => copyRich(sheetRef.current.innerHTML, sheetRef.current.innerText, "body")}>
+              {copied === "body" ? "Copied, paste into Gmail" : "Copy for Gmail"}
+            </button>
+            <button onClick={generate} disabled={running || starting}>{running || starting ? "Working…" : "Regenerate"}</button>
+          </>
+        )}
+        {!showCompose && <button onClick={() => { setShowCompose(true); window.scrollTo({ top: 0 }); }}>Team</button>}
       </header>
 
       {running && (
-        <div className="banner run"><span className="spin" /> Building a fresh briefing — this usually takes 1–3 minutes. This page updates on its own.</div>
+        <div className="banner run"><span className="spin" /> Building a fresh briefing. This usually takes 1–3 minutes, and the page updates on its own.</div>
       )}
       {status?.state === "error" && !running && (
         <div className="banner err">The last run failed: {status.error}</div>
@@ -119,29 +120,13 @@ export default function App() {
 
       {b ? (
         <>
-          <div className="toolbar">
-            <button className={copied === "body" ? "copied" : "primary"} onClick={() => copyRich(sheetRef.current.innerHTML, sheetRef.current.innerText, "body")}>
-              {copied === "body" ? "Copied — paste into Gmail" : "Copy for Gmail"}
-            </button>
-            <button onClick={savePdf} title="Opens the print dialog — choose “Save as PDF” as the destination">Save as PDF</button>
-            <span className="spacer" />
-            <button onClick={generate} disabled={running || starting}>{running || starting ? "Working…" : "Regenerate now"}</button>
-          </div>
-          <div className="subject">
-            <b>Subject</b> <span>{b.subject}</span>
-            <button className={copied === "subject" ? "copied" : ""} onClick={() => copyRich(b.subject, b.subject, "subject")}>
-              {copied === "subject" ? "Copied" : "Copy"}
-            </button>
-          </div>
           <article className="sheet" ref={sheetRef} dangerouslySetInnerHTML={{ __html: b.html }} />
-          <p className="foot">
-            Prepared by {BRAND} · A new briefing is built automatically every morning at 6:00 AM Arizona time.
-            {!showCompose && <> · <button className="linklike" onClick={() => { setShowCompose(true); window.scrollTo({ top: 0, behavior: "smooth" }); }}>Team</button></>}
-          </p>
+          <p className="foot">Generated {fmtWhen(b.generatedAt)} Arizona time. A new briefing is built every morning at 6:00 AM.</p>
         </>
       ) : (
         data && (
           <div className="sheet empty">
+            {logoOk && <img className="brand-logo" src={LOGO} alt={BRAND} onError={() => setLogoOk(false)} />}
             <h2>No briefing yet</h2>
             <p>The first one builds automatically at 6:00 AM Arizona time, or you can start one now.</p>
             <button className="primary" onClick={generate} disabled={running || starting}>
