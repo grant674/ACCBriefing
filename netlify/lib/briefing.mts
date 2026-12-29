@@ -390,7 +390,7 @@ export function renderHtml(now: number, d: any, a: any, notes: string[]) {
   for (const n of d.news) {
     out.push(`<div class="acc-item" style="${S.item}"><span style="${S.title}">${link(n.url, n.title)}</span>`
       + `<br><span style="${S.label}">${esc([n.publication, fmtYmd(n.date)].filter(Boolean).join(", "))}</span>`
-      + `<br>${esc(n.summary)}</div>`);
+      + `<br>${esc(n.summary)}<p style="${S.small}">${link(n.url, `Read the full article${n.publication ? ` at ${n.publication}` : ""}`)}</p></div>`);
   }
 
   // ACC press releases (azcc.gov): second half of In the news
@@ -402,7 +402,7 @@ export function renderHtml(now: number, d: any, a: any, notes: string[]) {
   for (const r of d.releases) {
     const summary = rlSum.get(normUrl(r.url));
     out.push(`<div class="acc-item" style="${S.item}"><span style="${S.title}">${link(r.url, r.title)}</span>`
-      + `<br><span style="${S.label}">${esc(fmtYmd(r.date))}</span>${summary ? `<br>${esc(summary)}` : ""}</div>`);
+      + `<br><span style="${S.label}">${esc(fmtYmd(r.date))}</span>${summary ? `<br>${esc(summary)}` : ""}<p style="${S.small}">${link(r.url, "Read the full release at azcc.gov")}</p></div>`);
   }
 
   // Events: time in its own column, like a hearing calendar
